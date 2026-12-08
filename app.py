@@ -6,11 +6,13 @@ import argparse
 import asyncio
 import copy
 import getpass
+import hashlib
 import io
 import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import sys
 import time
@@ -155,6 +157,30 @@ def _attach_media_urls(doc: dict[str, Any], hmac_secret: str, admin_mode: bool =
     return out
 
 
+_STATIC_ASSET_RE = re.compile(
+    r'(/static/(?:js|css)/[A-Za-z0-9_.-]+?\.(?:js|css))(?:\?v=[A-Za-z0-9_.-]+)?'
+)
+
+
+def _compute_static_version(static_dir: Path) -> str:
+    """Return a deterministic content hash for static assets."""
+    digest = hashlib.sha256()
+    if static_dir.exists():
+        for p in sorted(static_dir.rglob("*")):
+            if p.is_file():
+                digest.update(p.relative_to(static_dir).as_posix().encode("utf-8"))
+                digest.update(b"\0")
+                digest.update(p.read_bytes())
+                digest.update(b"\0")
+    return digest.hexdigest()[:12]
+
+
+def _render_template_html(template_name: str, asset_version: str) -> str:
+    """Load an HTML template and append the active asset version hash."""
+    html = (APP_DIR / "templates" / template_name).read_text(encoding="utf-8")
+    return _STATIC_ASSET_RE.sub(rf"\1?v={asset_version}", html)
+
+
 # ---------------------------------------------------------------------------
 # Middlewares
 # ---------------------------------------------------------------------------
@@ -190,6 +216,13 @@ async def security_headers_middleware(request: web.Request, handler) -> web.Stre
         resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     if request.path.startswith("/admin") or request.path.startswith("/api/admin") or request.path == "/api/scan":
         resp.headers["Cache-Control"] = "no-store"
+    elif request.path == "/":
+        resp.headers.setdefault("Cache-Control", "no-cache")
+    elif request.path.startswith("/static/"):
+        if request.query.get("v") == request.app.get("asset_version"):
+            resp.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+        else:
+            resp.headers.setdefault("Cache-Control", "no-cache")
     if request.path.startswith("/admin") or request.path.startswith("/api/admin"):
         resp.headers["X-Robots-Tag"] = "noindex, nofollow"
     return resp
@@ -212,7 +245,7 @@ async def admin_guard_middleware(request: web.Request, handler) -> web.StreamRes
 # Public Routes
 # ---------------------------------------------------------------------------
 async def handle_index(request: web.Request) -> web.Response:
-    html = (APP_DIR / "templates" / "index.html").read_text(encoding="utf-8")
+    html = _render_template_html("index.html", request.app["asset_version"])
     return web.Response(text=html, content_type="text/html")
 
 
@@ -347,8 +380,8 @@ async def handle_media(request: web.Request) -> web.StreamResponse:
 # ---------------------------------------------------------------------------
 # Hidden Admin Routes
 # ---------------------------------------------------------------------------
-async def handle_admin_page(_request: web.Request) -> web.Response:
-    html = (APP_DIR / "templates" / "admin.html").read_text(encoding="utf-8")
+async def handle_admin_page(request: web.Request) -> web.Response:
+    html = _render_template_html("admin.html", request.app["asset_version"])
     return web.Response(text=html, content_type="text/html")
 
 
@@ -663,6 +696,7 @@ def create_app(cfg: AppConfig | None = None) -> web.Application:
     app["cfg"] = cfg
     app["db"] = db
     app["limiter"] = RateLimiter()
+    app["asset_version"] = _compute_static_version(APP_DIR / "static")
 
     app.router.add_get("/", handle_index)
     app.router.add_get("/api/health", handle_health)

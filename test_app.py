@@ -51,14 +51,31 @@ async def run_all_tests() -> None:
             assert "Server" not in r_idx.headers, "Server header must be stripped!"
             assert r_idx.headers.get("Cross-Origin-Opener-Policy") == "same-origin"
             assert r_idx.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
+            assert r_idx.headers.get("Cache-Control") == "no-cache"
 
-            # Check public JS/CSS also have zero admin references
+            asset_ver = app["asset_version"]
+            assert len(asset_ver) == 12
+            assert f"/static/js/scanner.js?v={asset_ver}" in idx_html
+            assert f"/static/js/doc_renderer.js?v={asset_ver}" in idx_html
+            assert f"/static/css/app.css?v={asset_ver}" in idx_html
+
+            r_adm = await client.get("/admin")
+            assert r_adm.status == 200
+            assert r_adm.headers.get("Cache-Control") == "no-store"
+            assert f"/static/js/admin.js?v={asset_ver}" in (await r_adm.text())
+
+            # Check public JS/CSS also have zero admin references and proper cache headers
             for asset in ("/static/js/jsQR.min.js", "/static/js/doc_renderer.js", "/static/js/scanner.js", "/static/css/app.css"):
                 ra = await client.get(asset)
                 assert ra.status == 200
+                assert ra.headers.get("Cache-Control") == "no-cache"
                 if asset != "/static/js/jsQR.min.js":
                     assert "admin" not in (await ra.text()).lower(), f"Public asset {asset} mentions admin!"
-            print("[OK] 1. Public page & assets expose zero /admin references + security headers verified")
+
+            rv = await client.get(f"/static/js/scanner.js?v={asset_ver}")
+            assert rv.status == 200
+            assert rv.headers.get("Cache-Control") == "public, max-age=31536000, immutable"
+            print("[OK] 1. Public page & assets expose zero /admin references + security/cache headers verified")
 
             # 2. Unauthenticated admin API access blocked (401)
             r_unauth = await client.get("/api/admin/messages")
