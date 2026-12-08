@@ -1,0 +1,16 @@
+.git
+.gitignore
+.env
+.env.*
+data/
+__pycache__/
+*.pyc
+*.pyo
+*.db
+*.db-shm
+*.db-wal
+test_app.py
+SCAVENGER_HUNT_PLAN.md
+Dockerfile
+.dockerignore
+docker-compose.yml

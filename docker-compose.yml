@@ -1,0 +1,61 @@
+services:
+  qr_app:
+    build: .
+    image: qr-app:local
+    container_name: qr_app
+    restart: unless-stopped
+    init: true
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: "1.0"
+    # Loopback-only on the host; terminate TLS via reverse proxy or Cloudflare Tunnel.
+    ports:
+      - "127.0.0.1:${HOST_PORT:-8080}:8080"
+    environment:
+      DATA_DIR: /data
+      # Container-internal bind only; host port binding above restricts access to 127.0.0.1.
+      HOST: 0.0.0.0
+      PORT: 8080
+      PUBLIC_URL: ${PUBLIC_URL:-https://scan.poopmaster.org}
+      TRUST_PROXY: ${TRUST_PROXY:-0}
+      TRUST_CLOUDFLARE: ${TRUST_CLOUDFLARE:-0}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,::1}
+      STRICT_PUBLIC_URL: ${STRICT_PUBLIC_URL:-0}
+      # Secrets are auto-generated in /data/.secrets.json (0600) on first start, not via env vars.
+      # Change password anytime with: docker compose exec -it qr_app python app.py --set-password
+    volumes:
+      - qr_data:/data
+    networks:
+      - qr_net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  qr_data: {}
+
+networks:
+  qr_net:
+    driver: bridge
