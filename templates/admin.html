@@ -46,6 +46,10 @@
         </div>
       </div>
       <div class="appbar-actions">
+        <button id="logsBtn" class="btn ghost sm" title="View Cloudflare/IP visitor counts & recent access logs">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+          Activity
+        </button>
         <button id="previewBtn" class="btn sm" title="See exactly what the recipient will see">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
           Preview
@@ -185,6 +189,7 @@
           </div>
           <div id="qrKeyDisplay" class="key-badge" title="Click to copy the signed key" style="display:none;"></div>
           <div id="qrStats" class="qr-stats"></div>
+          <button type="button" id="msgLogsBtn" class="btn ghost sm" style="display:none;">View scans &amp; IPs</button>
           <div class="qr-dl-row">
             <button type="button" id="dlPngBtn" class="btn sm" disabled>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
@@ -267,6 +272,94 @@
         <button id="closePreviewBtn" class="btn ghost sm">Close ✕</button>
       </div>
       <div id="previewStage" class="doc-stage"></div>
+    </div>
+  </div>
+
+  <!-- ======================= ACTIVITY LOGS MODAL ======================= -->
+  <div id="logsModal" class="modal-backdrop" style="display:none;">
+    <div class="modal-dialog modal-wide">
+      <div class="modal-header">
+        <div class="logs-head-left">
+          <strong>Access &amp; IP Logs</strong>
+          <span id="logsProxyBadge" class="pill">Checking proxy…</span>
+        </div>
+        <div class="logs-head-actions">
+          <button type="button" id="logsRefreshBtn" class="btn ghost sm">Refresh</button>
+          <button type="button" id="logsExportBtn" class="btn sm">Export CSV</button>
+          <button type="button" id="logsClearBtn" class="btn danger sm">Clear</button>
+          <button type="button" id="closeLogsBtn" class="btn ghost sm">Close ✕</button>
+        </div>
+      </div>
+
+      <div class="logs-shell">
+        <div class="logs-toolbar">
+          <select id="logsMsgFilter" class="tool-select" aria-label="Filter by message">
+            <option value="">All QR messages</option>
+          </select>
+          <select id="logsDaysFilter" class="tool-select" aria-label="Filter by time window">
+            <option value="1">Last 24 hours</option>
+            <option value="7">Last 7 days</option>
+            <option value="30" selected>Last 30 days</option>
+            <option value="">All time</option>
+          </select>
+          <select id="logsEventFilter" class="tool-select" aria-label="Filter by event type">
+            <option value="">All events</option>
+            <option value="scan">QR scans</option>
+            <option value="page_visit">Scanner visits</option>
+            <option value="media_view">Media views</option>
+            <option value="admin_login">Admin logins</option>
+            <option value="admin_action">Admin edits</option>
+            <option value="admin_blocked">Blocked admin requests</option>
+          </select>
+          <input type="search" id="logsSearchInput" class="search-input logs-search" placeholder="Search IP, country, browser…" />
+          <div id="logsIpChip" class="ip-chip" style="display:none;">
+            <span>IP: <strong id="logsIpChipVal"></strong></span>
+            <button type="button" id="logsClearIpBtn" class="ip-chip-x" aria-label="Clear IP filter">×</button>
+          </div>
+        </div>
+
+        <div id="logsSummaryGrid" class="logs-kpis"></div>
+
+        <div class="logs-tabs" role="tablist">
+          <button type="button" id="logsTabVisitors" class="logs-tab active" role="tab" aria-selected="true">Visitors by IP</button>
+          <button type="button" id="logsTabEvents" class="logs-tab" role="tab" aria-selected="false">Recent Events</button>
+        </div>
+
+        <div id="logsVisitorsWrap" class="logs-table-wrap">
+          <table class="logs-table">
+            <thead>
+              <tr>
+                <th>IP Address</th>
+                <th>Country</th>
+                <th>Total Hits</th>
+                <th>Scans (OK / Fail)</th>
+                <th>Visits</th>
+                <th>QRs</th>
+                <th>First / Last Seen</th>
+                <th>Client</th>
+              </tr>
+            </thead>
+            <tbody id="logsVisitorsBody"></tbody>
+          </table>
+        </div>
+
+        <div id="logsEventsWrap" class="logs-table-wrap" style="display:none;">
+          <table class="logs-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>IP / Source</th>
+                <th>Event</th>
+                <th>Target / Message</th>
+                <th>Status</th>
+                <th>CF-Ray</th>
+                <th>Client</th>
+              </tr>
+            </thead>
+            <tbody id="logsEventsBody"></tbody>
+          </table>
+        </div>
+      </div>
     </div>
   </div>
 

@@ -24,7 +24,7 @@ try:
 except ModuleNotFoundError:
     test_dual_qr = None
 
-from app import create_app  # noqa: E402
+from app import _sanitize_log_text, create_app  # noqa: E402
 from config import load_config, update_admin_password  # noqa: E402
 from security import RateLimiter, validate_public_url  # noqa: E402
 
@@ -498,6 +498,152 @@ async def run_all_tests() -> None:
         finally:
             if old_pw is not None:
                 os.environ["ADMIN_PASSWORD"] = old_pw
+
+    # 17 & 18. Cloudflare IP extraction, per-IP visit/scan aggregation, log filtering, CSV export & CSRF clear
+    env_keys = ("TRUST_PROXY", "TRUST_CLOUDFLARE", "TRUSTED_PROXIES", "LOG_MAX_ROWS", "ADMIN_PASSWORD")
+    saved_env = {k: os.environ.get(k) for k in env_keys}
+    try:
+        with tempfile.TemporaryDirectory() as tmp4:
+            os.environ["ADMIN_PASSWORD"] = "super-secret-pass-2026"
+            os.environ["TRUST_PROXY"] = "0"
+            os.environ["TRUST_CLOUDFLARE"] = "1"
+            os.environ["TRUSTED_PROXIES"] = "127.0.0.1,::1"
+            cfg_untrusted = load_config(data_dir_override=tmp4)
+            app_untrusted = create_app(cfg_untrusted)
+            async with TestClient(TestServer(app_untrusted)) as c_untrusted:
+                assert _sanitize_log_text("EvilBot\r\nFakeLog: yes\x00") == "EvilBotFakeLog: yes"
+                ru = await c_untrusted.get(
+                    "/",
+                    headers={
+                        "CF-Connecting-IP": "203.0.113.55",
+                        "CF-IPCountry": "US",
+                        "CF-Ray": "spoofed-ray-123",
+                        "User-Agent": "EvilBot\tFakeLog",
+                    },
+                )
+                assert ru.status == 200
+                rows_u = app_untrusted["db"].list_access_logs(limit=10)
+                assert len(rows_u) == 1
+                assert rows_u[0]["ip"] == "127.0.0.1"
+                assert rows_u[0]["ip_source"] == "peer"
+                assert rows_u[0]["country"] == ""
+                assert rows_u[0]["cf_ray"] == ""
+                assert "\t" not in rows_u[0]["user_agent"]
+            print("[OK] 17. Untrusted proxy ignores spoofed CF-* headers & strips log control chars")
+
+        with tempfile.TemporaryDirectory() as tmp5:
+            os.environ["ADMIN_PASSWORD"] = "super-secret-pass-2026"
+            os.environ["TRUST_PROXY"] = "1"
+            os.environ["TRUST_CLOUDFLARE"] = "1"
+            os.environ["TRUSTED_PROXIES"] = "127.0.0.1,::1"
+            cfg_cf = load_config(data_dir_override=tmp5)
+            app_cf = create_app(cfg_cf)
+            async with TestClient(TestServer(app_cf)) as c_cf:
+                r_unauth_logs = await c_cf.get("/api/admin/logs")
+                assert r_unauth_logs.status == 401
+
+                r_cf_login = await c_cf.post(
+                    "/api/admin/login",
+                    json={"password": "super-secret-pass-2026"},
+                    headers={"X-Requested-With": "fetch", "CF-Connecting-IP": "198.51.100.1", "CF-IPCountry": "CA"},
+                )
+                assert r_cf_login.status == 200
+
+                r_msg_cf = await c_cf.post(
+                    "/api/admin/messages",
+                    json={
+                        "doc": {"title": "=CMD|' /C calc'!A0 CF Logged Note", "theme": "midnight", "font": "sans", "effect": "none", "blocks": []},
+                        "palette": "sweet_crimson_cobalt",
+                        "public_url": "https://scan.poopmaster.org",
+                        "pin": "7788",
+                    },
+                    headers={"X-Requested-With": "fetch", "CF-Connecting-IP": "198.51.100.1"},
+                )
+                assert r_msg_cf.status == 201
+                msg_cf = (await r_msg_cf.json())["message"]
+                msg_id_cf = msg_cf["id"]
+                skey_cf = msg_cf["signed_key"]
+
+                # Visitor A (203.0.113.10): 2 page visits, 1 wrong PIN, 1 valid scan
+                h_a = {
+                    "CF-Connecting-IP": "203.0.113.10",
+                    "CF-IPCountry": "us",
+                    "CF-Ray": "8f1234abcd-LAX",
+                    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1",
+                }
+                assert (await c_cf.get("/", headers=h_a)).status == 200
+                assert (await c_cf.get("/", headers=h_a)).status == 200
+                assert (await c_cf.post("/api/scan", json={"hidden_key": skey_cf, "pin": "0000"}, headers=h_a)).status == 403
+                assert (await c_cf.post("/api/scan", json={"hidden_key": skey_cf, "pin": "7788"}, headers=h_a)).status == 200
+
+                # Visitor B (203.0.113.20): 1 page visit, 1 valid scan
+                h_b = {
+                    "CF-Connecting-IP": "203.0.113.20",
+                    "CF-IPCountry": "DE",
+                    "CF-Ray": "8f9999efgh-FRA",
+                    "User-Agent": "Mozilla/5.0 (Linux; Android 14) Chrome/125.0",
+                }
+                assert (await c_cf.get("/", headers=h_b)).status == 200
+                assert (await c_cf.post("/api/scan", json={"hidden_key": skey_cf, "pin": "7788"}, headers=h_b)).status == 200
+
+                # Query full logs & per-IP aggregation
+                r_logs = await c_cf.get("/api/admin/logs")
+                assert r_logs.status == 200
+                payload = await r_logs.json()
+                assert payload["proxy_config"] == {"trust_proxy": True, "trust_cloudflare": True}
+                visitors_by_ip = {v["ip"]: v for v in payload["visitors"]}
+                assert visitors_by_ip["203.0.113.10"]["ip_source"] == "cf"
+                assert visitors_by_ip["203.0.113.10"]["country"] == "US"
+                assert visitors_by_ip["203.0.113.10"]["total_hits"] == 4
+                assert visitors_by_ip["203.0.113.10"]["page_visits"] == 2
+                assert visitors_by_ip["203.0.113.10"]["scans_ok"] == 1
+                assert visitors_by_ip["203.0.113.10"]["scans_failed"] == 1
+                assert visitors_by_ip["203.0.113.10"]["unique_messages"] == 1
+                assert visitors_by_ip["203.0.113.20"]["total_hits"] == 2
+                assert visitors_by_ip["203.0.113.20"]["country"] == "DE"
+
+                # Filter by message_id + ip
+                r_logs_filtered = await c_cf.get(f"/api/admin/logs?message_id={msg_id_cf}&ip=203.0.113.10&event_type=scan")
+                assert r_logs_filtered.status == 200
+                filt_data = await r_logs_filtered.json()
+                assert len(filt_data["events"]) == 2
+                assert all(e["ip"] == "203.0.113.10" and e["cf_ray"] == "8f1234abcd-LAX" for e in filt_data["events"])
+
+                # Export CSV with formula neutralization
+                r_csv = await c_cf.get(f"/api/admin/logs/export?message_id={msg_id_cf}")
+                assert r_csv.status == 200
+                assert "text/csv" in r_csv.headers.get("Content-Type", "")
+                csv_text = await r_csv.text()
+                assert "203.0.113.10" in csv_text
+                assert "'=CMD|' /C calc'!A0 CF Logged Note" in csv_text
+
+                # DELETE /api/admin/logs requires CSRF header, then clears rows
+                assert (await c_cf.delete("/api/admin/logs")).status == 403
+                r_clr = await c_cf.delete("/api/admin/logs", headers={"X-Requested-With": "fetch"})
+                assert r_clr.status == 200
+                assert (await r_clr.json())["deleted"] >= 6
+            print("[OK] 18. Cloudflare IP/country/ray logging, per-IP counts, filtering, CSV export & CSRF clear verified")
+
+        # 19. Bounded log_max_rows retention
+        with tempfile.TemporaryDirectory() as tmp6:
+            os.environ["ADMIN_PASSWORD"] = "super-secret-pass-2026"
+            os.environ["TRUST_PROXY"] = "0"
+            os.environ["LOG_MAX_ROWS"] = "12"
+            cfg_cap = load_config(data_dir_override=tmp6)
+            assert cfg_cap.log_max_rows == 12
+            app_cap = create_app(cfg_cap)
+            async with TestClient(TestServer(app_cap)) as c_cap:
+                for _ in range(25):
+                    assert (await c_cap.get("/")).status == 200
+                kept = app_cap["db"].list_access_logs(limit=100)
+                assert len(kept) == 12
+            print("[OK] 19. LOG_MAX_ROWS retention cap bounds access_logs table cleanly")
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
     print("\nALL BACKEND, SECURITY & DUAL-LAYER QR TESTS PASSED!")
 

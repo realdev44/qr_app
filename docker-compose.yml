@@ -33,6 +33,9 @@ services:
       # Supports single IPs and CIDR ranges when fronted by a reverse proxy or Cloudflare Tunnel.
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12,10.0.0.0/8,192.168.0.0/16,127.0.0.1,::1}
       STRICT_PUBLIC_URL: ${STRICT_PUBLIC_URL:-1}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_MAX_ROWS: ${LOG_MAX_ROWS:-50000}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-90}
       # Secrets are auto-generated in /data/.secrets.json (0600) on first start, not via env vars.
       # Change password anytime with: docker compose exec -it qr_app python app.py --set-password
     volumes:

@@ -47,16 +47,43 @@
   const qrPreviewEmpty = document.getElementById("qrPreviewEmpty");
   const qrKeyDisplay = document.getElementById("qrKeyDisplay");
   const qrStats = document.getElementById("qrStats");
+  const msgLogsBtn = document.getElementById("msgLogsBtn");
   const dlPngBtn = document.getElementById("dlPngBtn");
   const dlSvgBtn = document.getElementById("dlSvgBtn");
   const copyPngBtn = document.getElementById("copyPngBtn");
 
   const saveBtn = document.getElementById("saveBtn");
   const saveBtnLabel = saveBtn.querySelector("span");
+  const logsBtn = document.getElementById("logsBtn");
   const previewBtn = document.getElementById("previewBtn");
   const previewModal = document.getElementById("previewModal");
   const closePreviewBtn = document.getElementById("closePreviewBtn");
   const previewStage = document.getElementById("previewStage");
+
+  const logsModal = document.getElementById("logsModal");
+  const closeLogsBtn = document.getElementById("closeLogsBtn");
+  const logsProxyBadge = document.getElementById("logsProxyBadge");
+  const logsRefreshBtn = document.getElementById("logsRefreshBtn");
+  const logsExportBtn = document.getElementById("logsExportBtn");
+  const logsClearBtn = document.getElementById("logsClearBtn");
+  const logsMsgFilter = document.getElementById("logsMsgFilter");
+  const logsDaysFilter = document.getElementById("logsDaysFilter");
+  const logsEventFilter = document.getElementById("logsEventFilter");
+  const logsSearchInput = document.getElementById("logsSearchInput");
+  const logsIpChip = document.getElementById("logsIpChip");
+  const logsIpChipVal = document.getElementById("logsIpChipVal");
+  const logsClearIpBtn = document.getElementById("logsClearIpBtn");
+  const logsSummaryGrid = document.getElementById("logsSummaryGrid");
+  const logsTabVisitors = document.getElementById("logsTabVisitors");
+  const logsTabEvents = document.getElementById("logsTabEvents");
+  const logsVisitorsWrap = document.getElementById("logsVisitorsWrap");
+  const logsEventsWrap = document.getElementById("logsEventsWrap");
+  const logsVisitorsBody = document.getElementById("logsVisitorsBody");
+  const logsEventsBody = document.getElementById("logsEventsBody");
+
+  let logsActiveTab = "visitors";
+  let logsFilterIp = "";
+  let logsSearchTimer = null;
 
   const BLOCK_LABELS = {
     paragraph: "Text",
@@ -941,6 +968,7 @@
     qrKeyDisplay.style.display = "none";
     qrKeyDisplay.textContent = "";
     qrStats.textContent = "";
+    msgLogsBtn.style.display = "none";
     dlPngBtn.disabled = true;
     dlSvgBtn.disabled = true;
     copyPngBtn.disabled = true;
@@ -996,6 +1024,7 @@
     qrKeyDisplay.textContent = currentSignedKey;
     qrKeyDisplay.style.display = "flex";
     qrStats.textContent = formatQrStats(msg);
+    msgLogsBtn.style.display = "inline-flex";
 
     dlPngBtn.disabled = false;
     dlSvgBtn.disabled = false;
@@ -1180,7 +1209,7 @@
 
   function closePreviewModal() {
     previewModal.style.display = "none";
-    document.body.classList.remove("modal-open");
+    if (logsModal.style.display === "none") document.body.classList.remove("modal-open");
   }
 
   previewBtn.addEventListener("click", () => {
@@ -1194,6 +1223,321 @@
     if (e.target === previewModal) closePreviewModal();
   });
 
+  // -------------------------------------------------------------------------
+  // Activity & Cloudflare IP Logs Modal
+  // -------------------------------------------------------------------------
+  function formatRelativeOrLocal(tsSec) {
+    if (!tsSec) return "—";
+    const diff = Math.max(0, Math.floor(Date.now() / 1000) - Number(tsSec));
+    if (diff < 60) return `${diff}s ago`;
+    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+    return new Date(Number(tsSec) * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
+  }
+
+  function compactUa(ua) {
+    if (!ua) return "—";
+    if (/iPhone|iPad|iOS/i.test(ua)) return /Safari/i.test(ua) ? "iOS Safari" : "iOS App";
+    if (/Android/i.test(ua)) return /Chrome/i.test(ua) ? "Android Chrome" : "Android";
+    if (/Edg\//i.test(ua)) return "Edge Desktop";
+    if (/Firefox\//i.test(ua)) return "Firefox";
+    if (/Chrome\//i.test(ua)) return "Chrome";
+    if (/Safari\//i.test(ua)) return "Safari";
+    if (/curl|python|aiohttp|Go-http|bot|spider|crawl/i.test(ua)) return "Bot / Script";
+    return ua.slice(0, 28) + (ua.length > 28 ? "…" : "");
+  }
+
+  function buildLogsQueryString(includeSearch = true) {
+    const p = new URLSearchParams();
+    p.set("limit", "150");
+    if (logsMsgFilter.value) p.set("message_id", logsMsgFilter.value);
+    if (logsDaysFilter.value) p.set("days", logsDaysFilter.value);
+    if (logsEventFilter.value) p.set("event_type", logsEventFilter.value);
+    if (logsFilterIp) p.set("ip", logsFilterIp);
+    if (includeSearch && logsSearchInput.value.trim()) p.set("q", logsSearchInput.value.trim());
+    return p.toString();
+  }
+
+  function populateLogsMessageSelect() {
+    const prev = logsMsgFilter.value;
+    logsMsgFilter.innerHTML = "";
+    logsMsgFilter.appendChild(new Option("All QR messages", ""));
+    for (const m of allMessages) {
+      logsMsgFilter.appendChild(new Option(m.title || m.signed_key || m.id, m.id));
+    }
+    if (prev && Array.from(logsMsgFilter.options).some((o) => o.value === prev)) {
+      logsMsgFilter.value = prev;
+    }
+  }
+
+  function setLogsTab(tab) {
+    logsActiveTab = tab;
+    const isVisitors = tab === "visitors";
+    logsTabVisitors.classList.toggle("active", isVisitors);
+    logsTabEvents.classList.toggle("active", !isVisitors);
+    logsTabVisitors.setAttribute("aria-selected", String(isVisitors));
+    logsTabEvents.setAttribute("aria-selected", String(!isVisitors));
+    logsVisitorsWrap.style.display = isVisitors ? "block" : "none";
+    logsEventsWrap.style.display = isVisitors ? "none" : "block";
+  }
+
+  function syncIpChip() {
+    if (logsFilterIp) {
+      logsIpChipVal.textContent = logsFilterIp;
+      logsIpChip.style.display = "inline-flex";
+    } else {
+      logsIpChip.style.display = "none";
+      logsIpChipVal.textContent = "";
+    }
+  }
+
+  function renderLogsSummary(summary) {
+    logsSummaryGrid.innerHTML = "";
+    const cards = [
+      { label: "Unique IPs", val: summary.unique_ips ?? 0, sub: `${summary.page_visits ?? 0} scanner visits` },
+      { label: "Total Accesses", val: summary.total_events ?? 0, sub: `Last: ${formatRelativeOrLocal(summary.last_event_at)}` },
+      { label: "Successful Scans", val: summary.scans_ok ?? 0, sub: "Unlocked QR views" },
+      { label: "Failed / Blocked", val: (summary.scans_failed ?? 0) + (summary.admin_login_failed ?? 0), sub: `${summary.admin_login_failed ?? 0} failed logins` },
+    ];
+    for (const c of cards) {
+      const card = document.createElement("div");
+      card.className = "logs-kpi-card";
+      const lbl = document.createElement("span");
+      lbl.className = "logs-kpi-label";
+      lbl.textContent = c.label;
+      const num = document.createElement("strong");
+      num.className = "logs-kpi-val";
+      num.textContent = String(c.val);
+      const sub = document.createElement("small");
+      sub.className = "logs-kpi-sub";
+      sub.textContent = c.sub;
+      card.appendChild(lbl);
+      card.appendChild(num);
+      card.appendChild(sub);
+      logsSummaryGrid.appendChild(card);
+    }
+  }
+
+  function appendSourceBadge(parent, source) {
+    const b = document.createElement("span");
+    const src = source || "peer";
+    b.className = `src-badge src-${src}`;
+    b.textContent = src.toUpperCase();
+    parent.appendChild(b);
+  }
+
+  function appendOutcomePill(parent, eventType, outcome, status) {
+    const pill = document.createElement("span");
+    let cls = "neutral";
+    if (outcome === "ok" || outcome.endsWith("_ok")) cls = "ok";
+    else if (outcome === "pin_required") cls = "info";
+    else if (status >= 400 || ["wrong_pin", "invalid_password", "rate_limited", "pin_locked", "csrf_blocked", "unauthorized", "revoked", "expired", "exhausted", "invalid_signature", "wrong_domain"].includes(outcome)) {
+      cls = status === 401 || status === 403 || status === 429 ? "err" : "warn";
+    }
+    pill.className = `outcome-pill ${cls}`;
+    pill.textContent = outcome ? `${eventType}: ${outcome}` : eventType;
+    parent.appendChild(pill);
+  }
+
+  function renderLogsVisitors(visitors) {
+    logsVisitorsBody.innerHTML = "";
+    if (!visitors || visitors.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 8;
+      td.className = "logs-empty-cell";
+      td.textContent = "No visitor IP records match these filters yet.";
+      tr.appendChild(td);
+      logsVisitorsBody.appendChild(tr);
+      return;
+    }
+    for (const v of visitors) {
+      const tr = document.createElement("tr");
+
+      const tdIp = document.createElement("td");
+      const ipBtn = document.createElement("button");
+      ipBtn.type = "button";
+      ipBtn.className = "ip-btn";
+      ipBtn.title = "Click to inspect all events from this IP";
+      ipBtn.textContent = v.ip;
+      ipBtn.addEventListener("click", () => {
+        logsFilterIp = v.ip;
+        syncIpChip();
+        setLogsTab("events");
+        loadLogsModal();
+      });
+      tdIp.appendChild(ipBtn);
+      tdIp.appendChild(document.createTextNode(" "));
+      appendSourceBadge(tdIp, v.ip_source);
+
+      const tdCountry = document.createElement("td");
+      tdCountry.textContent = v.country || "—";
+
+      const tdHits = document.createElement("td");
+      const hitsStrong = document.createElement("strong");
+      hitsStrong.textContent = String(v.total_hits ?? 0);
+      tdHits.appendChild(hitsStrong);
+
+      const tdScans = document.createElement("td");
+      tdScans.textContent = `${v.scans_ok ?? 0} / ${v.scans_failed ?? 0}`;
+
+      const tdVisits = document.createElement("td");
+      tdVisits.textContent = String(v.page_visits ?? 0);
+
+      const tdMsgs = document.createElement("td");
+      tdMsgs.textContent = String(v.unique_messages ?? 0);
+
+      const tdSeen = document.createElement("td");
+      tdSeen.textContent = `${formatRelativeOrLocal(v.first_seen)} → ${formatRelativeOrLocal(v.last_seen)}`;
+
+      const tdUa = document.createElement("td");
+      tdUa.className = "ua-cell";
+      tdUa.textContent = compactUa(v.last_user_agent);
+      if (v.last_user_agent) tdUa.title = v.last_user_agent;
+
+      tr.append(tdIp, tdCountry, tdHits, tdScans, tdVisits, tdMsgs, tdSeen, tdUa);
+      logsVisitorsBody.appendChild(tr);
+    }
+  }
+
+  function renderLogsEvents(events) {
+    logsEventsBody.innerHTML = "";
+    if (!events || events.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 7;
+      td.className = "logs-empty-cell";
+      td.textContent = "No recent events match these filters.";
+      tr.appendChild(td);
+      logsEventsBody.appendChild(tr);
+      return;
+    }
+    for (const ev of events) {
+      const tr = document.createElement("tr");
+
+      const tdTime = document.createElement("td");
+      tdTime.textContent = formatRelativeOrLocal(ev.ts);
+      tdTime.title = new Date(Number(ev.ts) * 1000).toLocaleString();
+
+      const tdIp = document.createElement("td");
+      const ipBtn = document.createElement("button");
+      ipBtn.type = "button";
+      ipBtn.className = "ip-btn";
+      ipBtn.textContent = ev.ip;
+      ipBtn.addEventListener("click", () => {
+        logsFilterIp = ev.ip;
+        syncIpChip();
+        loadLogsModal();
+      });
+      tdIp.appendChild(ipBtn);
+      tdIp.appendChild(document.createTextNode(" "));
+      appendSourceBadge(tdIp, ev.ip_source);
+      if (ev.country) {
+        const ctry = document.createElement("span");
+        ctry.className = "logs-country-tag";
+        ctry.textContent = ev.country;
+        tdIp.appendChild(document.createTextNode(" "));
+        tdIp.appendChild(ctry);
+      }
+
+      const tdEv = document.createElement("td");
+      appendOutcomePill(tdEv, ev.event_type, ev.outcome, ev.status);
+
+      const tdTarget = document.createElement("td");
+      tdTarget.textContent = ev.message_title || ev.message_id || ev.path;
+      if (ev.message_id && ev.message_title) tdTarget.title = `${ev.message_title} (${ev.message_id})`;
+
+      const tdStatus = document.createElement("td");
+      tdStatus.textContent = `${ev.status} · ${ev.duration_ms}ms`;
+
+      const tdRay = document.createElement("td");
+      tdRay.className = "mono-cell";
+      tdRay.textContent = ev.cf_ray || "—";
+
+      const tdUa = document.createElement("td");
+      tdUa.className = "ua-cell";
+      tdUa.textContent = compactUa(ev.user_agent);
+      if (ev.user_agent) tdUa.title = ev.user_agent;
+
+      tr.append(tdTime, tdIp, tdEv, tdTarget, tdStatus, tdRay, tdUa);
+      logsEventsBody.appendChild(tr);
+    }
+  }
+
+  async function loadLogsModal() {
+    try {
+      const data = await apiFetch(`/api/admin/logs?${buildLogsQueryString(true)}`);
+      const pc = data.proxy_config || {};
+      if (pc.trust_proxy && pc.trust_cloudflare) {
+        logsProxyBadge.textContent = "Cloudflare IP active";
+        logsProxyBadge.className = "pill saved";
+      } else if (pc.trust_proxy) {
+        logsProxyBadge.textContent = "Proxy XFF active";
+        logsProxyBadge.className = "pill busy";
+      } else {
+        logsProxyBadge.textContent = "Direct peer IP";
+        logsProxyBadge.className = "pill";
+      }
+      renderLogsSummary(data.summary || {});
+      renderLogsVisitors(data.visitors || []);
+      renderLogsEvents(data.events || []);
+    } catch (err) {
+      showToast("Could not load access logs: " + err.message, "error");
+    }
+  }
+
+  function openLogsModal(presetMessageId = "") {
+    populateLogsMessageSelect();
+    if (presetMessageId) logsMsgFilter.value = presetMessageId;
+    logsFilterIp = "";
+    syncIpChip();
+    logsModal.style.display = "flex";
+    document.body.classList.add("modal-open");
+    loadLogsModal();
+  }
+
+  function closeLogsModal() {
+    logsModal.style.display = "none";
+    if (previewModal.style.display === "none") document.body.classList.remove("modal-open");
+  }
+
+  logsBtn.addEventListener("click", () => openLogsModal(""));
+  msgLogsBtn.addEventListener("click", () => {
+    if (currentId) openLogsModal(currentId);
+  });
+  closeLogsBtn.addEventListener("click", closeLogsModal);
+  logsModal.addEventListener("click", (e) => {
+    if (e.target === logsModal) closeLogsModal();
+  });
+  logsRefreshBtn.addEventListener("click", loadLogsModal);
+  logsMsgFilter.addEventListener("change", loadLogsModal);
+  logsDaysFilter.addEventListener("change", loadLogsModal);
+  logsEventFilter.addEventListener("change", loadLogsModal);
+  logsSearchInput.addEventListener("input", () => {
+    clearTimeout(logsSearchTimer);
+    logsSearchTimer = setTimeout(loadLogsModal, 220);
+  });
+  logsClearIpBtn.addEventListener("click", () => {
+    logsFilterIp = "";
+    syncIpChip();
+    loadLogsModal();
+  });
+  logsTabVisitors.addEventListener("click", () => setLogsTab("visitors"));
+  logsTabEvents.addEventListener("click", () => setLogsTab("events"));
+  logsExportBtn.addEventListener("click", () => {
+    window.location.href = `/api/admin/logs/export?${buildLogsQueryString(false)}`;
+  });
+  logsClearBtn.addEventListener("click", async () => {
+    if (!confirm("Clear all recorded access & IP logs? This cannot be undone.")) return;
+    try {
+      const res = await apiFetch("/api/admin/logs", { method: "DELETE", body: JSON.stringify({}) });
+      showToast(`Cleared ${res.deleted ?? 0} log entries`, "info");
+      loadLogsModal();
+    } catch (err) {
+      showToast("Failed to clear logs: " + err.message, "error");
+    }
+  });
+
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       if (studioView.style.display !== "none") {
@@ -1204,6 +1548,8 @@
       const lb = document.getElementById("lightbox");
       if (lb && lb.style.display !== "none") {
         lb.style.display = "none";
+      } else if (logsModal.style.display !== "none") {
+        closeLogsModal();
       } else if (previewModal.style.display !== "none") {
         closePreviewModal();
       }

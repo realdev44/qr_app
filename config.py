@@ -32,6 +32,9 @@ class AppConfig:
     secrets_mtime_ns: int = 0
     session_ttl_seconds: int = 12 * 3600
     max_upload_bytes: int = 10 * 1024 * 1024
+    log_level: str = "INFO"
+    log_max_rows: int = 50_000
+    log_retention_days: int = 90
 
 
 def _parse_trusted_proxy_networks(
@@ -137,6 +140,19 @@ def load_config(data_dir_override: str | Path | None = None) -> AppConfig:
     except OSError:
         secrets_mtime_ns = 0
 
+    raw_log_level = os.environ.get("LOG_LEVEL", "INFO").strip().upper()
+    log_level = raw_log_level if raw_log_level in {"DEBUG", "INFO", "WARNING", "ERROR"} else "INFO"
+
+    try:
+        log_max_rows = max(10, min(500_000, int(os.environ.get("LOG_MAX_ROWS", "50000").strip())))
+    except ValueError:
+        log_max_rows = 50_000
+
+    try:
+        log_retention_days = max(1, min(3650, int(os.environ.get("LOG_RETENTION_DAYS", "90").strip())))
+    except ValueError:
+        log_retention_days = 90
+
     return AppConfig(
         data_dir=data_dir,
         db_path=db_path,
@@ -154,6 +170,9 @@ def load_config(data_dir_override: str | Path | None = None) -> AppConfig:
         admin_password_hash=admin_hash,
         admin_password_from_env=bool(env_pass),
         secrets_mtime_ns=secrets_mtime_ns,
+        log_level=log_level,
+        log_max_rows=log_max_rows,
+        log_retention_days=log_retention_days,
     )
 
 
