@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>Secret QR Reader</title>
+  <link rel="stylesheet" href="/static/css/app.css?v=14" />
+  <script src="/static/js/jsQR.min.js"></script>
+</head>
+<body class="public-body">
+  <canvas id="fxCanvas" class="fx-canvas"></canvas>
+
+  <main class="shell">
+    <header class="topbar">
+      <button id="scanAnotherBtn" class="btn sm" style="display:none;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+        Scan another
+      </button>
+    </header>
+
+    <!-- SCANNER -->
+    <section id="scannerSection" class="scanner-section">
+      <div class="hero">
+        <h1>scan.poopmaster.org</h1>
+        <p>Scan to get message</p>
+      </div>
+
+      <div class="viewport-card" id="dropZone">
+        <div class="canvas-wrap" id="canvasWrap">
+          <video id="video" playsinline muted></video>
+          <canvas id="viewCanvas"></canvas>
+          <div class="guide-overlay" id="guideOverlay">
+            <div class="guide-frame" id="guideFrame">
+              <span class="corner tl"></span><span class="corner tr"></span>
+              <span class="corner bl"></span><span class="corner br"></span>
+              <span class="scan-line"></span>
+              <div class="guide-caption">Fit the whole QR inside the frame</div>
+            </div>
+          </div>
+          <div class="placeholder" id="placeholder">
+            <div class="ph-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+            </div>
+            <span>Start the camera, take a photo, or drop an image anywhere here.</span>
+          </div>
+          <div class="verify-overlay" id="verifyOverlay">
+            <div class="spinner"></div>
+            <span>Verifying signature…</span>
+          </div>
+        </div>
+        <div class="status-bar">
+          <span class="status-chip"><span class="status-dot"></span><span id="statusText">Ready to scan</span></span>
+          <span id="gridInfo" class="grid-info"></span>
+        </div>
+      </div>
+
+      <div class="primary-actions">
+        <button id="startCamBtn" class="btn primary lg">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3.5"/></svg>
+          Start camera
+        </button>
+        <button id="stopCamBtn" class="btn danger lg" style="display:none;">Stop camera</button>
+        <button id="torchBtn" class="btn lg" style="display:none;">Flashlight: Off</button>
+      </div>
+
+      <div class="action-grid">
+        <label class="tile">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
+          <span class="tile-title">Upload</span>
+          <span class="tile-sub">Screenshot or image</span>
+          <input type="file" id="fileInput" accept="image/*" />
+        </label>
+        <label class="tile" id="takePhotoLabel">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5L5 21"/></svg>
+          <span class="tile-title">Take photo</span>
+          <span class="tile-sub">Use your phone camera</span>
+          <input type="file" id="photoInput" accept="image/*" capture="environment" />
+        </label>
+        <button type="button" class="tile" id="pasteBtn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+          <span class="tile-title">Paste</span>
+          <span class="tile-sub">Ctrl / ⌘ + V</span>
+        </button>
+      </div>
+
+      <div id="scanBanner" class="banner" style="display:none;"></div>
+    </section>
+
+    <!-- PIN PROMPT -->
+    <section id="pinSection" class="pin-card" style="display:none;">
+      <div class="pin-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      </div>
+      <h2 id="pinTitle">This note is PIN-protected</h2>
+      <p class="muted">Enter the PIN the sender gave you to open it.</p>
+      <form id="pinForm" class="pin-form">
+        <input type="password" id="pinInput" placeholder="••••" autocomplete="off" required />
+        <button type="submit" class="btn primary lg">Unlock message</button>
+      </form>
+      <div id="pinError" class="pin-error" style="display:none;"></div>
+      <button type="button" id="pinCancelBtn" class="btn ghost sm">← Back to scanner</button>
+    </section>
+
+    <!-- UNLOCKED MESSAGE -->
+    <section id="viewerSection" class="viewer-section" style="display:none;">
+      <div id="viewerMeta" class="viewer-meta"></div>
+      <div id="docStage" class="doc-stage"></div>
+    </section>
+
+    <footer class="site-foot">Codes are signed with HMAC-SHA256 · Image links expire after 15 minutes</footer>
+  </main>
+
+  <!-- LIGHTBOX -->
+  <div id="lightbox" class="lightbox" style="display:none;">
+    <button id="lightboxClose" class="lightbox-close" aria-label="Close">×</button>
+    <img id="lightboxImg" alt="Expanded attachment" />
+    <div id="lightboxCaption" class="lightbox-caption"></div>
+  </div>
+
+  <script src="/static/js/doc_renderer.js"></script>
+  <script src="/static/js/scanner.js"></script>
+</body>
+</html>

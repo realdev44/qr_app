@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>Secret QR Studio</title>
+  <link rel="stylesheet" href="/static/css/app.css?v=14" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=8" />
+</head>
+<body class="admin-body">
+  <canvas id="fxCanvas" class="fx-canvas"></canvas>
+  <div id="toastHost" class="toast-host" aria-live="polite"></div>
+
+  <!-- ======================= LOGIN ======================= -->
+  <section id="loginView" class="login-wrap" style="display:none;">
+    <div class="login-card">
+      <div class="login-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      </div>
+      <h1>Secret QR Studio</h1>
+      <p class="muted">Sign in to write messages and mint signed QR codes.</p>
+      <form id="loginForm" class="login-form">
+        <div class="pw-field">
+          <input type="password" id="loginPassword" placeholder="Password" autocomplete="current-password" required />
+          <button type="button" id="togglePwBtn" class="pw-toggle" aria-label="Show password">Show</button>
+        </div>
+        <button type="submit" class="btn primary lg">Sign in</button>
+      </form>
+      <div id="loginError" class="login-error" style="display:none;"></div>
+      <div class="login-foot">Sessions last 12 hours · 5 wrong attempts locks sign-in for 15 minutes</div>
+    </div>
+  </section>
+
+  <!-- ======================= STUDIO ======================= -->
+  <section id="studioView" class="studio-shell" style="display:none;">
+    <header class="appbar">
+      <div class="appbar-left">
+        <span class="brand-mark sm" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/></svg>
+        </span>
+        <div class="appbar-title">
+          <strong>Secret QR Studio</strong>
+          <span id="saveStatePill" class="pill">New draft</span>
+        </div>
+      </div>
+      <div class="appbar-actions">
+        <button id="previewBtn" class="btn sm" title="See exactly what the recipient will see">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+          Preview
+        </button>
+        <button id="saveBtn" class="btn primary sm" title="Save (Ctrl+S)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+          <span>Save &amp; generate QR</span>
+        </button>
+        <a href="/" target="_blank" rel="noopener" class="btn ghost sm" title="Open the public scanner in a new tab">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg>
+          Scanner
+        </a>
+        <button id="logoutBtn" class="btn ghost sm" title="Log out">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+          Log out
+        </button>
+      </div>
+    </header>
+
+    <!-- Formatting toolbar -->
+    <div class="toolbar" role="toolbar" aria-label="Document formatting">
+      <div class="tool-group">
+        <select id="docTheme" class="tool-select" title="Page theme">
+          <option value="midnight">🌙 Midnight</option>
+          <option value="warm_letter">📜 Warm letter</option>
+          <option value="cotton_pink">🌸 Cotton pink</option>
+          <option value="emerald_note">🌿 Emerald note</option>
+          <option value="polaroid">📸 Polaroid</option>
+        </select>
+        <select id="docFont" class="tool-select" title="Font">
+          <option value="sans">Aa Clean sans</option>
+          <option value="serif">Aa Serif</option>
+          <option value="hand">Aa Handwritten</option>
+          <option value="mono">Aa Mono</option>
+        </select>
+        <select id="docEffect" class="tool-select" title="Reveal effect when opened">
+          <option value="confetti">🎉 Confetti</option>
+          <option value="sparkle">✨ Sparkles</option>
+          <option value="envelope">💌 Soft burst</option>
+          <option value="none">No effect</option>
+        </select>
+      </div>
+
+      <div class="tool-group">
+        <button type="button" class="tool-btn" data-cmd="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+        <button type="button" class="tool-btn" data-cmd="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+        <button type="button" class="tool-btn" data-cmd="underline" title="Underline (Ctrl+U)"><u>U</u></button>
+        <button type="button" class="tool-btn" data-cmd="strikeThrough" title="Strikethrough"><s>S</s></button>
+      </div>
+
+      <div class="tool-group">
+        <label class="color-tool" title="Text color">
+          <span class="ct-glyph">A</span>
+          <input type="color" id="foreColorPicker" value="#3b82f6" />
+        </label>
+        <label class="color-tool hl" title="Highlight color">
+          <span class="ct-glyph">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l-6 6v3h3l6-6"/><path d="M22 4l-4-2-9 9 4 4 9-9z"/></svg>
+          </span>
+          <input type="color" id="hiliteColorPicker" value="#fde68a" />
+        </label>
+        <button type="button" id="clearFmtBtn" class="tool-btn" title="Clear formatting">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/><path d="M3 21L21 3"/></svg>
+        </button>
+      </div>
+
+      <div class="tool-group">
+        <button type="button" class="tool-btn" data-align="left" title="Align left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+        </button>
+        <button type="button" class="tool-btn" data-align="center" title="Align center">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M7 12h10M5 18h14"/></svg>
+        </button>
+        <button type="button" class="tool-btn" data-align="right" title="Align right">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M10 12h10M6 18h14"/></svg>
+        </button>
+      </div>
+
+      <div class="tool-group insert-group">
+        <span class="tool-label">Insert</span>
+        <button type="button" class="tool-btn" data-add="paragraph" title="Text paragraph">¶ Text</button>
+        <button type="button" class="tool-btn" data-add="heading" title="Heading">H Heading</button>
+        <label class="tool-btn" title="Upload, drag-drop, or paste an image">
+          🖼 Image
+          <input type="file" id="docImgUpload" accept="image/*" />
+        </label>
+        <button type="button" class="tool-btn" data-add="callout" title="Highlighted note">💬 Note</button>
+        <button type="button" class="tool-btn" data-add="quote" title="Quote">❝ Quote</button>
+        <button type="button" class="tool-btn" data-add="checklist" title="Checklist">☑ List</button>
+        <button type="button" class="tool-btn" data-add="divider" title="Divider line">— Line</button>
+      </div>
+    </div>
+
+    <div class="studio-grid">
+      <!-- Left: saved messages -->
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <div class="sidebar-title">Messages <span id="msgCount" class="count-badge">0</span></div>
+          <button id="newMsgBtn" class="btn primary sm">+ New</button>
+        </div>
+        <div class="search-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+          <input type="search" id="searchInput" class="search-input" placeholder="Search title or key…" />
+        </div>
+        <div id="msgList" class="msg-list"></div>
+      </aside>
+
+      <!-- Center: document page -->
+      <main class="canvas-area">
+        <div id="docCanvas" class="doc-editor-sheet doc-theme-midnight doc-font-sans">
+          <input type="text" id="docTitle" class="doc-title-input" placeholder="Untitled secret…" maxlength="120" />
+          <div id="blocksContainer" class="blocks-container"></div>
+          <div class="add-block-row">
+            <span class="add-label">Add</span>
+            <button type="button" class="tool-btn chip" data-add="paragraph">¶ Text</button>
+            <button type="button" class="tool-btn chip" data-add="heading">H Heading</button>
+            <label class="tool-btn chip" for="docImgUpload">🖼 Image</label>
+            <button type="button" class="tool-btn chip" data-add="callout">💬 Note</button>
+            <button type="button" class="tool-btn chip" data-add="quote">❝ Quote</button>
+            <button type="button" class="tool-btn chip" data-add="checklist">☑ List</button>
+            <button type="button" class="tool-btn chip" data-add="divider">— Line</button>
+          </div>
+          <div class="drop-hint">Drop or paste images anywhere on the page · <kbd>Ctrl</kbd> + <kbd>S</kbd> to save</div>
+        </div>
+      </main>
+
+      <!-- Right: QR + security -->
+      <aside class="qr-panel">
+        <div class="panel-card">
+          <div class="panel-head"><h3>Signed QR</h3><span class="mini-badge">Dual-layer</span></div>
+          <div id="qrPreviewBox" class="qr-preview-box">
+            <img id="qrPreviewImg" alt="Signed dual-layer QR code" style="display:none;" />
+            <div id="qrPreviewEmpty" class="qr-empty" style="display:flex;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/></svg>
+              <span>Hit <strong>Save &amp; generate QR</strong> to mint a signed code for this message.</span>
+            </div>
+          </div>
+          <div id="qrKeyDisplay" class="key-badge" title="Click to copy the signed key" style="display:none;"></div>
+          <div id="qrStats" class="qr-stats"></div>
+          <div class="qr-dl-row">
+            <button type="button" id="dlPngBtn" class="btn sm" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+              PNG
+            </button>
+            <button type="button" id="dlSvgBtn" class="btn sm" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+              SVG
+            </button>
+            <button type="button" id="copyPngBtn" class="btn sm" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              Copy
+            </button>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-head"><h3>QR colors</h3></div>
+          <div id="paletteGrid" class="palette-grid"></div>
+          <select id="qrPalette" class="sr-only" aria-label="Color palette" tabindex="-1"></select>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-head"><h3>Access &amp; security</h3></div>
+          <div class="field-row">
+            <label class="field">
+              Max views
+              <select id="qrMaxScansPreset">
+                <option value="">Unlimited</option>
+                <option value="1">1 · burn after reading</option>
+                <option value="3">3 views</option>
+                <option value="5">5 views</option>
+                <option value="custom">Custom…</option>
+              </select>
+              <input type="number" id="qrMaxScansCustom" min="1" placeholder="How many?" style="display:none;" />
+            </label>
+            <label class="field">
+              Expires
+              <select id="qrExpiryPreset">
+                <option value="">Never</option>
+                <option value="3600">In 1 hour</option>
+                <option value="86400">In 24 hours</option>
+                <option value="604800">In 7 days</option>
+                <option value="2592000">In 30 days</option>
+              </select>
+              <span id="expiryHint" class="field-hint"></span>
+            </label>
+          </div>
+          <label class="field">
+            Unlock PIN
+            <span class="field-hint">Optional · share it separately from the QR</span>
+            <input type="text" id="qrPinInput" placeholder="e.g. 4242" autocomplete="off" />
+          </label>
+          <label id="clearPinWrap" class="check-row" style="display:none;">
+            <input type="checkbox" id="clearPinCheck" /> Remove the existing PIN
+          </label>
+          <label class="switch-row">
+            <span>Revoke QR<small>Instantly stop this code from opening</small></span>
+            <input type="checkbox" id="qrRevokedCheck" class="switch" />
+          </label>
+          <details class="adv">
+            <summary>Advanced</summary>
+            <label class="field">
+              Public URL (layer 1)
+              <span class="field-hint">What normal phone cameras open</span>
+              <input type="text" id="qrPublicUrl" />
+            </label>
+          </details>
+          <button type="button" id="deleteMsgBtn" class="btn danger sm" style="display:none;">Delete message</button>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ======================= PREVIEW MODAL ======================= -->
+  <div id="previewModal" class="modal-backdrop" style="display:none;">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div><strong>Recipient preview</strong><span class="muted"> · what they'll see after unlocking</span></div>
+        <button id="closePreviewBtn" class="btn ghost sm">Close ✕</button>
+      </div>
+      <div id="previewStage" class="doc-stage"></div>
+    </div>
+  </div>
+
+  <!-- ======================= LIGHTBOX ======================= -->
+  <div id="lightbox" class="lightbox" style="display:none;">
+    <button id="lightboxClose" class="lightbox-close" aria-label="Close">×</button>
+    <img id="lightboxImg" alt="Expanded attachment" />
+    <div id="lightboxCaption" class="lightbox-caption"></div>
+  </div>
+
+  <script src="/static/js/doc_renderer.js"></script>
+  <script src="/static/js/admin.js"></script>
+</body>
+</html>
