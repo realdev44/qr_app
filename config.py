@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import secrets
@@ -26,22 +27,53 @@ class AppConfig:
     strict_public_url: bool
     hmac_secret: str
     admin_password_hash: str
+    trusted_proxy_networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = ()
+    admin_password_from_env: bool = False
+    secrets_mtime_ns: int = 0
     session_ttl_seconds: int = 12 * 3600
     max_upload_bytes: int = 10 * 1024 * 1024
+
+
+def _parse_trusted_proxy_networks(
+    entries: tuple[str, ...],
+) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Parse trusted proxy IP/CIDR strings into network objects."""
+    nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for entry in entries:
+        if not entry:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError:
+            continue
+    return tuple(nets)
 
 
 def _write_secrets_file(path: Path, data: dict[str, str]) -> None:
     """Atomically write secrets JSON with 0o600 permissions from creation."""
     payload = json.dumps(data, indent=2).encode("utf-8")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    tmp_path = path.parent / f".secrets.{secrets.token_hex(6)}.tmp"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        os.write(fd, payload)
-    finally:
-        os.close(fd)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+        try:
+            view = memoryview(payload)
+            written = 0
+            while written < len(view):
+                written += os.write(fd, view[written:])
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def load_config(data_dir_override: str | Path | None = None) -> AppConfig:
@@ -91,6 +123,19 @@ def load_config(data_dir_override: str | Path | None = None) -> AppConfig:
 
     if changed or not secrets_path.exists():
         _write_secrets_file(secrets_path, stored)
+    elif secrets_path.exists():
+        try:
+            os.chmod(secrets_path, 0o600)
+        except OSError:
+            pass
+
+    trusted_proxies = tuple(
+        p.strip() for p in os.environ.get("TRUSTED_PROXIES", "127.0.0.1,::1").split(",") if p.strip()
+    )
+    try:
+        secrets_mtime_ns = secrets_path.stat().st_mtime_ns if secrets_path.exists() else 0
+    except OSError:
+        secrets_mtime_ns = 0
 
     return AppConfig(
         data_dir=data_dir,
@@ -102,12 +147,13 @@ def load_config(data_dir_override: str | Path | None = None) -> AppConfig:
         port=int(os.environ.get("PORT", "8080")),
         trust_proxy=os.environ.get("TRUST_PROXY", "0").strip() == "1",
         trust_cloudflare=os.environ.get("TRUST_CLOUDFLARE", "0").strip() == "1",
-        trusted_proxies=tuple(
-            p.strip() for p in os.environ.get("TRUSTED_PROXIES", "127.0.0.1,::1").split(",") if p.strip()
-        ),
+        trusted_proxies=trusted_proxies,
+        trusted_proxy_networks=_parse_trusted_proxy_networks(trusted_proxies),
         strict_public_url=os.environ.get("STRICT_PUBLIC_URL", "0").strip() == "1",
         hmac_secret=hmac_secret,
         admin_password_hash=admin_hash,
+        admin_password_from_env=bool(env_pass),
+        secrets_mtime_ns=secrets_mtime_ns,
     )
 
 
@@ -125,3 +171,23 @@ def update_admin_password(cfg: AppConfig, new_password: str) -> None:
     stored["admin_password_hash"] = new_hash
     _write_secrets_file(cfg.secrets_path, stored)
     cfg.admin_password_hash = new_hash
+    try:
+        cfg.secrets_mtime_ns = cfg.secrets_path.stat().st_mtime_ns
+    except OSError:
+        pass
+
+
+def get_admin_password_hash(cfg: AppConfig) -> str:
+    """Return active admin password hash, reloading from .secrets.json if updated on disk."""
+    if not cfg.admin_password_from_env and cfg.secrets_path.exists():
+        try:
+            st_mtime_ns = cfg.secrets_path.stat().st_mtime_ns
+            if st_mtime_ns != cfg.secrets_mtime_ns:
+                stored = json.loads(cfg.secrets_path.read_text(encoding="utf-8"))
+                disk_hash = stored.get("admin_password_hash")
+                if isinstance(disk_hash, str) and disk_hash:
+                    cfg.admin_password_hash = disk_hash
+                    cfg.secrets_mtime_ns = st_mtime_ns
+        except (OSError, ValueError):
+            pass
+    return cfg.admin_password_hash

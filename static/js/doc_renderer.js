@@ -1,7 +1,16 @@
 /* Zero-XSS structured JSON document renderer + lightbox + celebration effects */
 
 (function (global) {
+  function isSafeMediaSrc(src) {
+    return typeof src === "string" && src.startsWith("/api/media/");
+  }
+
+  function safeToken(val, fallback) {
+    return typeof val === "string" && /^[a-z0-9_]+$/.test(val) ? val : fallback;
+  }
+
   function openLightbox(src, caption) {
+    if (!isSafeMediaSrc(src)) return;
     const lb = document.getElementById("lightbox");
     const img = document.getElementById("lightboxImg");
     const cap = document.getElementById("lightboxCaption");
@@ -86,8 +95,8 @@
   function renderRichDocument(container, doc, opts = {}) {
     container.innerHTML = "";
     const paper = document.createElement("article");
-    const theme = doc.theme || "midnight";
-    const font = doc.font || "sans";
+    const theme = safeToken(doc.theme, "midnight");
+    const font = safeToken(doc.font, "sans");
     paper.className = `doc-paper doc-theme-${theme} doc-font-${font}`;
 
     if (doc.title) {
@@ -134,9 +143,9 @@
         paper.appendChild(p);
       } else if (blk.type === "image") {
         const src = blk.media_url || (blk.media_id ? `/api/media/${blk.media_id}` : "");
-        if (!src) continue;
+        if (!isSafeMediaSrc(src)) continue;
         const fig = document.createElement("figure");
-        fig.className = `doc-figure w-${blk.width || "full"}`;
+        fig.className = `doc-figure w-${safeToken(blk.width, "full")}`;
         const img = document.createElement("img");
         img.src = src;
         img.alt = blk.caption || "Secret attachment";
@@ -152,7 +161,7 @@
         paper.appendChild(fig);
       } else if (blk.type === "callout") {
         const box = document.createElement("div");
-        box.className = `doc-callout tone-${blk.tone || "info"}`;
+        box.className = `doc-callout tone-${safeToken(blk.tone, "info")}`;
         const em = document.createElement("span");
         em.className = "doc-callout-emoji";
         em.textContent = blk.emoji || "✨";

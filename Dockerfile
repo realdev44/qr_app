@@ -7,6 +7,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
     && groupadd -g 10001 -r qrapp \
@@ -18,6 +22,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
 COPY --chown=root:root app.py config.py db.py qr_gen.py security.py ./
 COPY --chown=root:root templates ./templates
 COPY --chown=root:root static ./static
+RUN chmod -R a-w /app
 
 USER 10001:10001
 

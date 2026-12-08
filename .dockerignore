@@ -14,3 +14,7 @@ SCAVENGER_HUNT_PLAN.md
 Dockerfile
 .dockerignore
 docker-compose.yml
+.venv/
+venv/
+.pytest_cache/
+*.log

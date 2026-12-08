@@ -8,7 +8,7 @@ services:
     user: "10001:10001"
     read_only: true
     tmpfs:
-      - /tmp:noexec,nosuid,nodev,size=64m
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
     cap_drop:
       - ALL
     security_opt:
@@ -27,6 +27,7 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:-https://scan.poopmaster.org}
       TRUST_PROXY: ${TRUST_PROXY:-0}
       TRUST_CLOUDFLARE: ${TRUST_CLOUDFLARE:-0}
+      # Supports single IPs and CIDR ranges (e.g. 172.16.0.0/12,10.0.0.0/8,127.0.0.1,::1) when fronted by a proxy.
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,::1}
       STRICT_PUBLIC_URL: ${STRICT_PUBLIC_URL:-0}
       # Secrets are auto-generated in /data/.secrets.json (0600) on first start, not via env vars.

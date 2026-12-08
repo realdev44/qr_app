@@ -126,12 +126,13 @@ class VaultDB:
                 except Exception:
                     continue
             media_rows = conn.execute("SELECT id, filename FROM media").fetchall()
+            uploads_root = self.uploads_dir.resolve()
             removed = 0
             for mr in media_rows:
                 if mr["id"] not in used_ids:
                     conn.execute("DELETE FROM media WHERE id = ?", (mr["id"],))
-                    fp = self.uploads_dir / mr["filename"]
-                    if fp.exists():
+                    fp = (uploads_root / mr["filename"]).resolve()
+                    if fp.is_relative_to(uploads_root) and fp.exists():
                         try:
                             fp.unlink()
                         except OSError:

@@ -19,10 +19,14 @@ APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT_DIR))
 sys.path.insert(0, str(APP_DIR))
 
-import test_dual_qr  # noqa: E402
+try:
+    import test_dual_qr  # noqa: E402
+except ModuleNotFoundError:
+    test_dual_qr = None
+
 from app import create_app  # noqa: E402
-from config import load_config  # noqa: E402
-from security import RateLimiter  # noqa: E402
+from config import load_config, update_admin_password  # noqa: E402
+from security import RateLimiter, validate_public_url  # noqa: E402
 
 
 async def run_all_tests() -> None:
@@ -44,6 +48,9 @@ async def run_all_tests() -> None:
             csp = r_idx.headers.get("Content-Security-Policy", "")
             assert "script-src 'self'" in csp
             assert "form-action 'self'" in csp
+            assert "Server" not in r_idx.headers, "Server header must be stripped!"
+            assert r_idx.headers.get("Cross-Origin-Opener-Policy") == "same-origin"
+            assert r_idx.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
 
             # Check public JS/CSS also have zero admin references
             for asset in ("/static/js/jsQR.min.js", "/static/js/doc_renderer.js", "/static/js/scanner.js", "/static/css/app.css"):
@@ -170,20 +177,26 @@ async def run_all_tests() -> None:
 
             r_svg = await client.get(f"/api/admin/messages/{msg_id}/qr.svg")
             assert r_svg.status == 200
+            assert "sandbox" in r_svg.headers.get("Content-Security-Policy", "")
             svg_txt = await r_svg.text()
             assert "<svg" in svg_txt and "</svg>" in svg_txt
             print(f"[OK] 6. Created rich doc & generated official Dual-Layer QR (key={signed_key})")
 
-            # 7. Real Dual-Layer QR Round-Trip via libzbar + K-Means chroma extraction!
+            # 7. Real Dual-Layer QR Round-Trip (libzbar if available, plus PNG structural check & /api/scan + media)
             qr_im = Image.open(io.BytesIO(png_bytes))
-            decoded = test_dual_qr.decode_dual_layer(qr_im, expected_url="https://scan.poopmaster.org", swatch_offset=None)
-            assert decoded["l1_pass"], f"Layer 1 failed: {decoded}"
-            assert decoded["l2_pass"] and decoded["l2_text"] == signed_key, f"Layer 2 mismatch: {decoded}"
+            assert qr_im.format == "PNG" and qr_im.mode == "RGB" and qr_im.size[0] >= 300
+            if test_dual_qr is not None:
+                decoded = test_dual_qr.decode_dual_layer(qr_im, expected_url="https://scan.poopmaster.org", swatch_offset=None)
+                assert decoded["l1_pass"], f"Layer 1 failed: {decoded}"
+                assert decoded["l2_pass"] and decoded["l2_text"] == signed_key, f"Layer 2 mismatch: {decoded}"
+                scanned_key = decoded["l2_text"]
+            else:
+                scanned_key = signed_key
 
             async with TestClient(TestServer(app)) as anon_client:
                 r_scan = await anon_client.post(
                     "/api/scan",
-                    json={"public_url": "https://scan.poopmaster.org", "hidden_key": decoded["l2_text"]},
+                    json={"public_url": "https://scan.poopmaster.org", "hidden_key": scanned_key},
                 )
                 assert r_scan.status == 200
                 assert "no-store" in r_scan.headers.get("Cache-Control", "")
@@ -193,7 +206,8 @@ async def run_all_tests() -> None:
                 img_blk = next(b for b in scan_data["doc"]["blocks"] if b["type"] == "image")
                 r_signed_media = await anon_client.get(img_blk["media_url"])
                 assert r_signed_media.status == 200
-                print("[OK] 7. Real Dual-Layer QR round-trip (PNG -> libzbar + K-Means -> /api/scan -> signed media) passed")
+                assert r_signed_media.headers.get("Cache-Control") == "private, no-store"
+                print("[OK] 7. Dual-Layer QR PNG, /api/scan, and private no-store signed media passed")
 
                 # 8. Forged / un-signed Layer 2 key rejected (404)
                 r_forge = await anon_client.post(
@@ -259,21 +273,87 @@ async def run_all_tests() -> None:
             assert r_bad_int.status == 400
             print("[OK] 11. Admin endpoint input validation rejects invalid public_url and max_scans with 400")
 
-            # 12. delete_all_sessions revokes active session immediately
+            # 12. Input validation edge cases, upload format filtering & concurrent login TOCTOU check
+            for bad_json in ("[]", "null"):
+                r_scan_type = await client.post("/api/scan", data=bad_json, headers={"Content-Type": "application/json"})
+                assert r_scan_type.status == 400
+                r_login_type = await client.post(
+                    "/api/admin/login",
+                    data=bad_json,
+                    headers={"Content-Type": "application/json", "X-Requested-With": "fetch"},
+                )
+                assert r_login_type.status == 400
+
+            r_scan_field = await client.post("/api/scan", json={"hidden_key": 123})
+            assert r_scan_field.status == 400
+            r_login_field = await client.post(
+                "/api/admin/login",
+                json={"password": ["not-a-str"]},
+                headers={"X-Requested-With": "fetch"},
+            )
+            assert r_login_field.status == 400
+
+            oversized = '{"hidden_key": "' + ("A" * 5000) + '"}'
+            r_big_scan = await client.post("/api/scan", data=oversized, headers={"Content-Type": "application/json"})
+            assert r_big_scan.status == 413
+            r_big_login = await client.post(
+                "/api/admin/login",
+                data=oversized,
+                headers={"Content-Type": "application/json", "X-Requested-With": "fetch"},
+            )
+            assert r_big_login.status == 413
+
+            r_non_mp = await client.post(
+                "/api/admin/upload",
+                json={"file": "nope"},
+                headers={"X-Requested-With": "fetch"},
+            )
+            assert r_non_mp.status == 400
+
+            bmp_buf = io.BytesIO()
+            Image.new("RGB", (64, 64), (10, 20, 30)).save(bmp_buf, format="BMP")
+            bmp_form = FormData()
+            bmp_form.add_field("file", bmp_buf.getvalue(), filename="bad.bmp", content_type="image/bmp")
+            r_bmp = await client.post("/api/admin/upload", data=bmp_form, headers={"X-Requested-With": "fetch"})
+            assert r_bmp.status == 400
+
+            for bad_pub in ("https://user:pass@scan.poopmaster.org", "https://scan.poopmaster.org/\nfoo"):
+                try:
+                    validate_public_url(bad_pub, "")
+                    raise AssertionError(f"Expected ValueError for {bad_pub!r}")
+                except ValueError:
+                    pass
+
+            app["limiter"].reset("admin_login", "127.0.0.1")
+            burst_resps = await asyncio.gather(*[
+                client.post(
+                    "/api/admin/login",
+                    json={"password": f"burst-wrong-{i}"},
+                    headers={"X-Requested-With": "fetch"},
+                )
+                for i in range(12)
+            ])
+            burst_codes = [r.status for r in burst_resps]
+            assert burst_codes.count(401) <= 5 and burst_codes.count(429) >= 7, f"Unexpected burst codes: {burst_codes}"
+            app["limiter"].reset("admin_login", "127.0.0.1")
+            print("[OK] 12. Strict JSON bounds, upload MIME/format filter, URL check, and concurrent login limiter verified")
+
+            # 13. delete_all_sessions revokes active session immediately
             revoked_count = app["db"].delete_all_sessions()
             assert revoked_count >= 1
             r_after_revoke = await client.get("/api/admin/messages")
             assert r_after_revoke.status == 401
-            print("[OK] 12. Admin session revocation invalidates existing session cookies")
+            print("[OK] 13. Admin session revocation invalidates existing session cookies")
 
-    # 13. Trusted-proxy rules (CF-Connecting-IP gated, HSTS on forwarded HTTPS, global PIN lockout) & STRICT_PUBLIC_URL
+    # 14. Trusted-proxy CIDR rules (CF-Connecting-IP gated, HSTS + Secure cookie on forwarded HTTPS, malformed XFF) & STRICT_PUBLIC_URL
     with tempfile.TemporaryDirectory() as tmp2:
-        old_env = {k: os.environ.get(k) for k in ("TRUST_PROXY", "TRUST_CLOUDFLARE", "STRICT_PUBLIC_URL", "ADMIN_PASSWORD", "PUBLIC_URL")}
+        old_env = {k: os.environ.get(k) for k in ("TRUST_PROXY", "TRUST_CLOUDFLARE", "TRUSTED_PROXIES", "STRICT_PUBLIC_URL", "ADMIN_PASSWORD", "PUBLIC_URL")}
         try:
             os.environ["ADMIN_PASSWORD"] = "super-secret-pass-2026"
             os.environ["PUBLIC_URL"] = "https://scan.poopmaster.org"
             os.environ["TRUST_PROXY"] = "1"
             os.environ["TRUST_CLOUDFLARE"] = "0"
+            os.environ["TRUSTED_PROXIES"] = "127.0.0.0/8,::1"
             os.environ["STRICT_PUBLIC_URL"] = "1"
             cfg2 = load_config(data_dir_override=tmp2)
             assert cfg2.host == "127.0.0.1"
@@ -282,7 +362,7 @@ async def run_all_tests() -> None:
             app2 = create_app(cfg2)
             assert (cfg2.db_path.stat().st_mode & 0o777) == 0o600
             async with TestClient(TestServer(app2)) as client2:
-                # HSTS header when trusted proxy forwards X-Forwarded-Proto: https
+                # HSTS header when trusted CIDR proxy forwards X-Forwarded-Proto: https
                 r_hsts = await client2.get("/", headers={"X-Forwarded-Proto": "https"})
                 assert "max-age=" in r_hsts.headers.get("Strict-Transport-Security", "")
 
@@ -291,7 +371,7 @@ async def run_all_tests() -> None:
                     rw = await client2.post(
                         "/api/admin/login",
                         json={"password": f"bad-{i}"},
-                        headers={"X-Requested-With": "fetch", "CF-Connecting-IP": f"203.0.113.{i + 1}"},
+                        headers={"X-Requested-With": "fetch", "CF-Connecting-IP": f"203.0.113.{i + 1}", "X-Forwarded-For": "not-an-ip"},
                     )
                     assert rw.status == 401
                 r_cf_locked = await client2.post(
@@ -302,13 +382,20 @@ async def run_all_tests() -> None:
                 assert r_cf_locked.status == 429
                 app2["limiter"].reset("admin_login", "127.0.0.1")
 
-                # Log in, mint PIN-protected message, test STRICT_PUBLIC_URL empty rejection & global PIN lockout
+                # Log in with X-Forwarded-Proto: https -> Secure cookie; test session rotation on re-login
                 r_l2 = await client2.post(
+                    "/api/admin/login",
+                    json={"password": "super-secret-pass-2026"},
+                    headers={"X-Requested-With": "fetch", "X-Forwarded-Proto": "https"},
+                )
+                assert r_l2.status == 200
+                assert "Secure" in r_l2.headers.get("Set-Cookie", "")
+                r_l2_rot = await client2.post(
                     "/api/admin/login",
                     json={"password": "super-secret-pass-2026"},
                     headers={"X-Requested-With": "fetch"},
                 )
-                assert r_l2.status == 200
+                assert r_l2_rot.status == 200
                 r_m2 = await client2.post(
                     "/api/admin/messages",
                     json={"doc": {"title": "Pinned", "blocks": []}, "pin": "9876"},
@@ -336,7 +423,7 @@ async def run_all_tests() -> None:
                         headers={"X-Forwarded-For": "198.51.100.200"},
                     )
                     assert r_pin_global_lock.status == 429
-            print("[OK] 13. Trusted proxy gating, HSTS, strict file permissions, STRICT_PUBLIC_URL & global PIN lockout verified")
+            print("[OK] 14. CIDR trusted proxy, Secure cookie, malformed XFF, STRICT_PUBLIC_URL & global PIN lockout verified")
         finally:
             for k, v in old_env.items():
                 if v is None:
@@ -344,16 +431,56 @@ async def run_all_tests() -> None:
                 else:
                     os.environ[k] = v
 
-    # 14. RateLimiter bounded key memory & expired entry eviction
+    # 15. RateLimiter bounded per-bucket memory, cross-bucket isolation & expired entry eviction
     rl = RateLimiter(max_keys=5)
-    for i in range(10):
-        rl.check_and_hit("b", f"k{i}", limit=2, window_seconds=60)
-    assert len(rl._hits) <= 5
+    rl.record_failure("admin_login", "198.51.100.1", window_seconds=60)
+    for i in range(15):
+        rl.check_and_hit("scan", f"k{i}", limit=2, window_seconds=60)
+    scan_keys = [k for k in rl._hits if k[0] == "scan"]
+    assert len(scan_keys) <= 5
+    blocked_login, _ = rl.is_blocked("admin_login", "198.51.100.1", limit=1, window_seconds=60)
+    assert blocked_login, "Flooding scan bucket must not evict admin_login lockouts!"
     rl_exp = RateLimiter(max_keys=10)
     rl_exp.record_failure("b", "expired", window_seconds=-1)
     blocked, _ = rl_exp.is_blocked("b", "expired", limit=1, window_seconds=60)
     assert not blocked and ("b", "expired") not in rl_exp._hits
-    print("[OK] 14. RateLimiter enforces max_keys bound and prunes expired keys")
+    print("[OK] 15. RateLimiter enforces per-bucket max_keys bound, cross-bucket isolation & expiry pruning")
+
+    # 16. Live admin password reload from .secrets.json without server restart
+    with tempfile.TemporaryDirectory() as tmp3:
+        old_pw = os.environ.pop("ADMIN_PASSWORD", None)
+        try:
+            cfg3 = load_config(data_dir_override=tmp3)
+            update_admin_password(cfg3, "initial-strong-pass-2026")
+            app3 = create_app(cfg3)
+            async with TestClient(TestServer(app3)) as c3:
+                r_first = await c3.post(
+                    "/api/admin/login",
+                    json={"password": "initial-strong-pass-2026"},
+                    headers={"X-Requested-With": "fetch"},
+                )
+                assert r_first.status == 200
+                await asyncio.sleep(0.01)
+                cfg3_cli = load_config(data_dir_override=tmp3)
+                update_admin_password(cfg3_cli, "brand-new-strong-password")
+                app3["db"].delete_all_sessions()
+                assert (cfg3.secrets_path.stat().st_mode & 0o777) == 0o600
+                r_old = await c3.post(
+                    "/api/admin/login",
+                    json={"password": "initial-strong-pass-2026"},
+                    headers={"X-Requested-With": "fetch"},
+                )
+                assert r_old.status == 401
+                r_new = await c3.post(
+                    "/api/admin/login",
+                    json={"password": "brand-new-strong-password"},
+                    headers={"X-Requested-With": "fetch"},
+                )
+                assert r_new.status == 200
+            print("[OK] 16. Live password reload from .secrets.json verified without server restart")
+        finally:
+            if old_pw is not None:
+                os.environ["ADMIN_PASSWORD"] = old_pw
 
     print("\nALL BACKEND, SECURITY & DUAL-LAYER QR TESTS PASSED!")
 

@@ -128,16 +128,27 @@ class RateLimiter:
 
     def _prune(self, now: float) -> None:
         stale = []
+        bucket_counts: dict[str, int] = defaultdict(int)
         for k, dq in self._hits.items():
             while dq and dq[0] <= now:
                 dq.popleft()
             if not dq:
                 stale.append(k)
+            else:
+                bucket_counts[k[0]] += 1
         for k in stale:
             del self._hits[k]
-        while len(self._hits) > self._max_keys:
-            oldest_key = next(iter(self._hits))
-            del self._hits[oldest_key]
+
+        over_buckets = {b for b, cnt in bucket_counts.items() if cnt > self._max_keys}
+        if over_buckets:
+            to_evict = []
+            for k in self._hits:
+                b = k[0]
+                if bucket_counts.get(b, 0) > self._max_keys:
+                    to_evict.append(k)
+                    bucket_counts[b] -= 1
+            for k in to_evict:
+                del self._hits[k]
 
     def _maybe_prune(self, now: float) -> None:
         self._ops += 1
@@ -187,10 +198,10 @@ class RateLimiter:
 def validate_public_url(url: str, fallback: str) -> str:
     """Validate and normalize a Layer-1 public URL."""
     candidate = str(url or "").strip() or str(fallback or "").strip()
-    if len(candidate) > 256:
+    if len(candidate) > 256 or any(ch.isspace() or ord(ch) < 32 for ch in candidate):
         raise ValueError("Public URL must be a valid http(s) URL (max 256 chars).")
     parsed = urlparse(candidate)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password:
         raise ValueError("Public URL must be a valid http(s) URL (max 256 chars).")
     return candidate
 

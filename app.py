@@ -7,7 +7,9 @@ import asyncio
 import copy
 import getpass
 import io
+import ipaddress
 import json
+import logging
 import os
 import secrets
 import sys
@@ -27,7 +29,7 @@ APP_DIR = Path(__file__).resolve().parent
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-from config import AppConfig, load_config, update_admin_password
+from config import AppConfig, get_admin_password_hash, load_config, update_admin_password
 from db import VaultDB
 from qr_gen import COLOR_PALETTES, list_palette_options, render_dual_qr_png_bytes, render_dual_qr_svg_str
 from security import (
@@ -45,28 +47,75 @@ from security import (
 )
 
 COOKIE_NAME = "qr_admin_session"
+logger = logging.getLogger("qr_app")
+
+
+def _parse_ip(raw: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    if not raw:
+        return None
+    try:
+        addr = ipaddress.ip_address(raw.strip())
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        return addr.ipv4_mapped
+    return addr
+
+
+def _ip_in_trusted_proxies(
+    addr: ipaddress.IPv4Address | ipaddress.IPv6Address | None,
+    cfg: AppConfig,
+) -> bool:
+    if addr is None:
+        return False
+    return any(addr.version == net.version and addr in net for net in cfg.trusted_proxy_networks)
 
 
 def _is_trusted_proxy(request: web.Request, cfg: AppConfig) -> bool:
-    return bool(cfg.trust_proxy and (request.remote in cfg.trusted_proxies))
+    return bool(cfg.trust_proxy and _ip_in_trusted_proxies(_parse_ip(request.remote), cfg))
 
 
 def _get_client_ip(request: web.Request, cfg: AppConfig) -> str:
-    peer = request.remote or "unknown"
+    peer_ip = _parse_ip(request.remote)
+    peer = str(peer_ip) if peer_ip else (request.remote or "unknown")
     if _is_trusted_proxy(request, cfg):
         if cfg.trust_cloudflare:
-            cf_ip = request.headers.get("CF-Connecting-IP")
-            if cf_ip:
-                return cf_ip.strip()
+            cf_addr = _parse_ip(request.headers.get("CF-Connecting-IP"))
+            if cf_addr is not None:
+                return str(cf_addr)
         xff = request.headers.get("X-Forwarded-For")
         if xff:
-            parts = [p.strip() for p in xff.split(",") if p.strip()]
-            for hop in reversed(parts):
-                if hop not in cfg.trusted_proxies:
-                    return hop
-            if parts:
-                return parts[0]
+            valid_hops = [hop for raw in xff.split(",") if (hop := _parse_ip(raw)) is not None]
+            for hop in reversed(valid_hops):
+                if not _ip_in_trusted_proxies(hop, cfg):
+                    return str(hop)
+            if valid_hops:
+                return str(valid_hops[0])
     return peer
+
+
+async def _read_json_object(request: web.Request, max_bytes: int) -> tuple[dict[str, Any] | None, web.Response | None]:
+    if request.content_length is not None and request.content_length > max_bytes:
+        return None, web.json_response({"ok": False, "error": "Payload too large"}, status=413)
+    buf = bytearray()
+    while True:
+        chunk = await request.content.read(8192)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            return None, web.json_response({"ok": False, "error": "Payload too large"}, status=413)
+    try:
+        body = json.loads(buf.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return None, web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
+    if not isinstance(body, dict):
+        return None, web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
+    return body, None
+
+
+async def _strip_server_header(_request: web.Request, response: web.StreamResponse) -> None:
+    response.headers.pop("Server", None)
 
 
 def _is_https_request(request: web.Request, cfg: AppConfig) -> bool:
@@ -115,11 +164,17 @@ async def security_headers_middleware(request: web.Request, handler) -> web.Stre
         resp = await handler(request)
     except web.HTTPException as ex:
         resp = ex
+    except Exception:
+        logger.exception("Unhandled error on %s", request.path)
+        resp = web.json_response({"ok": False, "error": "Internal server error"}, status=500)
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["Referrer-Policy"] = "no-referrer"
     resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
-    resp.headers["Content-Security-Policy"] = (
+    resp.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    resp.headers.setdefault(
+        "Content-Security-Policy",
         "default-src 'self'; "
         "script-src 'self'; "
         "style-src 'self' 'unsafe-inline'; "
@@ -128,7 +183,7 @@ async def security_headers_middleware(request: web.Request, handler) -> web.Stre
         "object-src 'none'; "
         "base-uri 'self'; "
         "form-action 'self'; "
-        "frame-ancestors 'none'"
+        "frame-ancestors 'none'",
     )
     cfg: AppConfig = request.app["cfg"]
     if _is_https_request(request, cfg):
@@ -143,7 +198,7 @@ async def security_headers_middleware(request: web.Request, handler) -> web.Stre
 @web.middleware
 async def admin_guard_middleware(request: web.Request, handler) -> web.StreamResponse:
     if request.path.startswith("/api/admin/"):
-        if request.method in ("POST", "PUT", "DELETE"):
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
             if request.headers.get("X-Requested-With") not in ("XMLHttpRequest", "fetch"):
                 return web.json_response({"ok": False, "error": "Missing CSRF header"}, status=403)
         if request.path not in ("/api/admin/login", "/api/admin/session"):
@@ -178,14 +233,18 @@ async def handle_scan(request: web.Request) -> web.Response:
             status=429,
         )
 
-    try:
-        body = await request.json()
-    except Exception:
-        return web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
+    body, err_resp = await _read_json_object(request, max_bytes=4096)
+    if err_resp is not None or body is None:
+        return err_resp
 
-    hidden_key = str(body.get("hidden_key", "")).strip()
-    public_url = str(body.get("public_url", "")).strip()
-    pin = str(body.get("pin", "")).strip()
+    for field in ("hidden_key", "public_url", "pin"):
+        val = body.get(field)
+        if val is not None and not isinstance(val, str):
+            return web.json_response({"ok": False, "error": f"{field} must be a string"}, status=400)
+
+    hidden_key = (body.get("hidden_key") or "").strip()
+    public_url = (body.get("public_url") or "").strip()
+    pin = (body.get("pin") or "").strip()
 
     msg_id = verify_signed_key(hidden_key, cfg.hmac_secret)
     if not msg_id:
@@ -281,7 +340,7 @@ async def handle_media(request: web.Request) -> web.StreamResponse:
 
     return web.FileResponse(
         file_path,
-        headers={"Content-Type": rec["mime"], "Cache-Control": "private, max-age=300"},
+        headers={"Content-Type": rec["mime"], "Cache-Control": "private, no-store"},
     )
 
 
@@ -317,22 +376,33 @@ async def handle_admin_login(request: web.Request) -> web.Response:
             status=429,
         )
 
-    try:
-        body = await request.json()
-    except Exception:
-        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+    body, err_resp = await _read_json_object(request, max_bytes=4096)
+    if err_resp is not None or body is None:
+        return err_resp
 
-    pw = str(body.get("password", ""))
+    pw_val = body.get("password")
+    if pw_val is not None and not isinstance(pw_val, str):
+        return web.json_response({"ok": False, "error": "password must be a string"}, status=400)
+    pw = pw_val or ""
+
+    allowed, retry = limiter.check_and_hit("admin_login", ip, limit=5, window_seconds=900)
+    if not allowed:
+        return web.json_response(
+            {"ok": False, "error": f"Too many failed logins. Try again in {retry}s."},
+            status=429,
+        )
+
     if not pw or len(pw) > 256:
-        limiter.record_failure("admin_login", ip, window_seconds=900)
         return web.json_response({"ok": False, "error": "Invalid password"}, status=401)
 
-    limiter.record_failure("admin_login", ip, window_seconds=900)
-    ok = await asyncio.to_thread(verify_secret, pw, cfg.admin_password_hash)
+    ok = await asyncio.to_thread(verify_secret, pw, get_admin_password_hash(cfg))
     if not ok:
         return web.json_response({"ok": False, "error": "Invalid password"}, status=401)
 
     limiter.reset("admin_login", ip)
+    old_tok = request.cookies.get(COOKIE_NAME)
+    if old_tok:
+        db.delete_session(hash_session_token(old_tok))
     raw_token = secrets.token_urlsafe(32)
     db.create_session(hash_session_token(raw_token), cfg.session_ttl_seconds)
 
@@ -350,12 +420,19 @@ async def handle_admin_login(request: web.Request) -> web.Response:
 
 
 async def handle_admin_logout(request: web.Request) -> web.Response:
+    cfg: AppConfig = request.app["cfg"]
     db: VaultDB = request.app["db"]
     tok = request.cookies.get(COOKIE_NAME)
     if tok:
         db.delete_session(hash_session_token(tok))
     resp = web.json_response({"ok": True})
-    resp.del_cookie(COOKIE_NAME, path="/")
+    resp.del_cookie(
+        COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="Strict",
+        secure=_is_https_request(request, cfg),
+    )
     return resp
 
 
@@ -381,10 +458,10 @@ async def handle_admin_get_message(request: web.Request) -> web.Response:
 async def handle_admin_create_message(request: web.Request) -> web.Response:
     cfg: AppConfig = request.app["cfg"]
     db: VaultDB = request.app["db"]
+    body, err_resp = await _read_json_object(request, max_bytes=512 * 1024)
+    if err_resp is not None or body is None:
+        return err_resp
     try:
-        body = await request.json()
-        if not isinstance(body, dict):
-            raise ValueError("JSON body must be an object.")
         doc = sanitize_document(body.get("doc", {}))
         public_url = validate_public_url(body.get("public_url") or "", cfg.public_url)
         max_scans = _parse_optional_int(body.get("max_scans"))
@@ -416,10 +493,10 @@ async def handle_admin_update_message(request: web.Request) -> web.Response:
     cfg: AppConfig = request.app["cfg"]
     db: VaultDB = request.app["db"]
     msg_id = request.match_info["id"]
+    body, err_resp = await _read_json_object(request, max_bytes=512 * 1024)
+    if err_resp is not None or body is None:
+        return err_resp
     try:
-        body = await request.json()
-        if not isinstance(body, dict):
-            raise ValueError("JSON body must be an object.")
         doc = sanitize_document(body.get("doc", {}))
         public_url = validate_public_url(body.get("public_url") or "", cfg.public_url)
         max_scans = _parse_optional_int(body.get("max_scans"))
@@ -458,6 +535,8 @@ async def handle_admin_delete_message(request: web.Request) -> web.Response:
 def _process_uploaded_image(raw_bytes: bytes) -> tuple[bytes, str, str, int, int]:
     """Validate, strip EXIF, resize, and re-encode an uploaded image."""
     with Image.open(io.BytesIO(raw_bytes)) as im:
+        if im.format not in {"JPEG", "PNG", "WEBP", "GIF"}:
+            raise ValueError("Unsupported image format")
         im.verify()
     with Image.open(io.BytesIO(raw_bytes)) as im2:
         im_fixed = ImageOps.exif_transpose(im2)
@@ -483,7 +562,10 @@ async def handle_admin_upload(request: web.Request) -> web.Response:
     cfg: AppConfig = request.app["cfg"]
     db: VaultDB = request.app["db"]
 
-    reader = await request.multipart()
+    try:
+        reader = await request.multipart()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Expected multipart/form-data"}, status=400)
     field = await reader.next()
     while field is not None and field.name != "file":
         field = await reader.next()
@@ -507,11 +589,27 @@ async def handle_admin_upload(request: web.Request) -> web.Response:
     media_id = uuid.uuid4().hex
     filename = f"{media_id}.{ext}"
     dest = cfg.uploads_dir / filename
-    dest.write_bytes(out_bytes)
+    tmp_dest = cfg.uploads_dir / f".upload.{media_id}.{secrets.token_hex(4)}.tmp"
+    fd = os.open(tmp_dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        os.chmod(dest, 0o600)
-    except OSError:
-        pass
+        try:
+            view = memoryview(out_bytes)
+            written = 0
+            while written < len(view):
+                written += os.write(fd, view[written:])
+        finally:
+            os.close(fd)
+        try:
+            os.chmod(tmp_dest, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_dest, dest)
+    except BaseException:
+        try:
+            tmp_dest.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     db.save_media(media_id, filename, mime, w, h, len(out_bytes))
 
     return web.json_response({
@@ -541,7 +639,10 @@ async def handle_admin_qr_svg(request: web.Request) -> web.Response:
     if not msg:
         return web.json_response({"ok": False, "error": "Not found"}, status=404)
     svg_str = await asyncio.to_thread(render_dual_qr_svg_str, msg["public_url"], msg["signed_key"], msg["palette"])
-    headers = {"Cache-Control": "no-store"}
+    headers = {
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    }
     if request.query.get("download") == "1":
         headers["Content-Disposition"] = f'attachment; filename="secret_qr_{msg["id"]}.svg"'
     return web.Response(text=svg_str, content_type="image/svg+xml", headers=headers)
@@ -558,6 +659,7 @@ def create_app(cfg: AppConfig | None = None) -> web.Application:
         middlewares=[security_headers_middleware, admin_guard_middleware],
         client_max_size=cfg.max_upload_bytes + 1024 * 1024,
     )
+    app.on_response_prepare.append(_strip_server_header)
     app["cfg"] = cfg
     app["db"] = db
     app["limiter"] = RateLimiter()
