@@ -511,7 +511,7 @@
       viewerMeta.innerHTML = "";
       const left = document.createElement("span");
       left.className = "meta-pill ok";
-      left.textContent = "✓ Authentic Signed QR";
+      left.textContent = "✓ Verified code";
       viewerMeta.appendChild(left);
 
       if (data.meta && data.meta.remaining_scans !== null && data.meta.remaining_scans !== undefined) {
