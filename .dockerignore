@@ -18,3 +18,4 @@ docker-compose.yml
 venv/
 .pytest_cache/
 *.log
+update.sh
